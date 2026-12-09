@@ -19,6 +19,8 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 	"golang.org/x/crypto/bcrypt"
+
+	"github.com/Autumn-27/artex/secenv"
 )
 
 const (
@@ -245,7 +247,7 @@ func (s *Server) bootstrapAuth() {
 	if hash != "" {
 		return
 	}
-	if pw := os.Getenv(adminPasswordEnv); pw != "" {
+	if pw := secenv.Get(adminPasswordEnv); pw != "" {
 		if utf8.RuneCountInString(pw) < minPasswordLen {
 			log.Printf("[auth] ignoring %s because it is shorter than %d characters; initialise with the setup token instead", adminPasswordEnv, minPasswordLen)
 		} else if len(pw) > maxPasswordBytes {
@@ -278,7 +280,7 @@ func (s *Server) currentSetupToken() string {
 	if s.setupToken != "" {
 		return s.setupToken
 	}
-	if v := strings.TrimSpace(os.Getenv(setupTokenEnv)); v != "" {
+	if v := strings.TrimSpace(secenv.Get(setupTokenEnv)); v != "" {
 		s.setupToken = v
 		log.Printf("[auth] the admin password has not been set yet. The setup token is the value of environment variable %s (not printed to the log)", setupTokenEnv)
 		return s.setupToken

@@ -39,6 +39,18 @@ services:
       # 서버 쪽 기본 출력 언어(ko·en·zh·es). 비우면 한국어입니다. 에이전트 출력·오류 메시지는 설정 화면의
       # "표시 언어"가 우선하고, 서버 콘솔 로그는 이 값만 따릅니다.
       ARTEX_LANG: ${ARTEX_LANG:-}
+      # Agent-shell sandbox. With 1, every command an agent runs is executed as the
+      # unprivileged user artex-agent instead of root, so a command injected through
+      # a target page (prompt injection) cannot read the server's secrets or make
+      # itself persistent. Needs an image built from this repository's Dockerfile
+      # (it creates that user); on an older image the server logs a warning and
+      # keeps running unconfined. Agent commands lose root: no apt-get, writes only
+      # in the task working directory and /tmp.
+      ARTEX_SANDBOX: ${ARTEX_SANDBOX:-}
+      ARTEX_SANDBOX_USER: ${ARTEX_SANDBOX_USER:-}
+      # Secret-looking variables are removed from the environment agent commands
+      # inherit. List names here (comma-separated) to keep specific ones.
+      ARTEX_KEEP_ENV: ${ARTEX_KEEP_ENV:-}
     ports:
       # 기본값은 호스트의 127.0.0.1 에만 게시합니다. 다른 기기에서 직접 접속하려면 .env 에
       # ARTEX_BIND=0.0.0.0 을 두되, 그 전에 반드시 초기 설정(관리자 비밀번호)을 마치고
@@ -52,6 +64,9 @@ services:
       # 프로젝트 루트의 skills 를 컨테이너에 마운트합니다(이미지에 내장된 /app/skills 를 덮어씁니다).
       # skill 을 고치면 이미지를 다시 빌드할 필요 없이, 컨테이너가 호스트의 이 파일을 그대로 읽습니다.
       - ./skills:/app/skills
+    # A process in the container can never gain privileges through setuid binaries.
+    security_opt:
+      - no-new-privileges:true
     restart: unless-stopped
 
 volumes:

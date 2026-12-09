@@ -13,11 +13,14 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/config"
+	"github.com/Autumn-27/artex/secenv"
+	"github.com/Autumn-27/artex/selfprotect"
 	"github.com/Autumn-27/artex/selfupdate"
 	"github.com/Autumn-27/artex/server"
 )
@@ -62,11 +65,24 @@ func run() int {
 	// to the frontend top bar.
 	server.BuildVersion = version
 
+	// Move the platform's own secrets (LLM keys, database DSN, bootstrap password)
+	// out of the process environment before anything can spawn a subprocess: every
+	// shell the agent opens inherits this environment, and an agent steered by text
+	// planted in a target page only has to run `env` to read them. Readers go
+	// through secenv.Get. Reexec then restarts this process from the cleaned
+	// environment, because the original block stays readable by same-user
+	// processes (ps eww / /proc/<pid>/environ) for as long as the process lives.
+	scrubbed := secenv.Scrub()
+	secenv.Reexec()
+
 	printBanner(*addr)
 
 	// capture backend logs into the in-memory sink (still to stderr) so the /logs
 	// page can show a live log stream. Do this first, to catch startup logs too.
 	server.StartLogCapture()
+	if len(scrubbed) > 0 {
+		log.Printf("[security] removed %d secret variable(s) from the environment inherited by agent subprocesses: %s (set %s=NAME,... to keep one)", len(scrubbed), strings.Join(scrubbed, ", "), secenv.KeepEnv)
+	}
 
 	// Self-update bootstrap: swap in a staged binary, or count a post-swap boot
 	// attempt and roll back if the new build keeps dying. Must run before we open
@@ -95,6 +111,15 @@ func run() int {
 	ctx, shutdown := shutdownContext(sigCtx)
 	defer shutdown(agent.AbortShutdown)
 
+	// Before the manager exists: it may resume interrupted tasks, and no agent may
+	// get a shell or a file tool ahead of the protection floor.
+	skillDir := config.SkillDir()
+	if abs, err := filepath.Abs(skillDir); err == nil {
+		skillDir = abs
+	}
+	log.Printf("[config] skill directory: %s", skillDir)
+	installSelfProtection(*dataDir, skillDir)
+
 	mgr, err := server.NewManager(*dataDir, *proxy)
 	if err != nil {
 		log.Fatalf("open stores: %v", err)
@@ -107,11 +132,6 @@ func run() int {
 	settle := time.AfterFunc(selfupdate.SettleDelay, selfupdate.Settle)
 	defer settle.Stop()
 
-	skillDir := config.SkillDir()
-	if abs, err := filepath.Abs(skillDir); err == nil {
-		skillDir = abs
-	}
-	log.Printf("[config] skill directory: %s", skillDir)
 	srv := server.New(ctx, mgr, skillDir, *dataDir, config.BaseDir())
 	srv.WarnIfExposed(*addr)
 	httpSrv := &http.Server{
@@ -158,4 +178,33 @@ func shutdownContext(signalCtx context.Context) (context.Context, context.Cancel
 		}
 	}()
 	return ctx, shutdown
+}
+
+// installSelfProtection turns on the platform's own protection floor for agent
+// tools (package selfprotect): secret files unreadable, install directory /
+// skills / host startup files unwritable. With ARTEX_SANDBOX=1 it also confines
+// every agent shell at the OS level. A sandbox that was requested but could not
+// be set up is reported loudly and the server keeps running without it — the
+// file-tool checks and the environment scrub still apply.
+func installSelfProtection(dataDir, skillDir string) {
+	if abs, err := filepath.Abs(dataDir); err == nil {
+		dataDir = abs
+	}
+	pol := selfprotect.New(selfprotect.Config{
+		InstallDir: config.BaseDir(),
+		DataDir:    dataDir,
+		SkillDir:   skillDir,
+		ConfigPath: config.Path(),
+	})
+	if selfprotect.SandboxRequested() {
+		if desc, err := selfprotect.InstallShellSandbox(pol, dataDir); err != nil {
+			log.Printf("[security] WARNING: %s is set but the agent-shell sandbox could NOT be enabled: %v. Agent shells are running unconfined.", selfprotect.SandboxEnv, err)
+		} else {
+			log.Printf("[security] agent-shell sandbox enabled: %s", desc)
+		}
+	} else {
+		log.Printf("[security] agent-shell sandbox is off (set %s=1 to confine agent shells at the OS level)", selfprotect.SandboxEnv)
+	}
+	selfprotect.Set(pol)
+	log.Printf("[security] self-protection active for agent file tools (install dir %s)", pol.InstallDir)
 }

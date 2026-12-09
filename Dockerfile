@@ -25,10 +25,20 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # @playwright/cli: playwright-cli 를 제공하며, 설치 후 --help 로 실행 가능 여부를 확인한다.
 # 다음으로 playwright(브라우저 관리 제공)를 설치하고, --with-deps 로 chromium 과 그 시스템 의존성을 미리 깔아 둔다.
 # 이렇게 하면 컨테이너 안의 MCP/CLI 가 최초 기동 시 바로 쓸 수 있고, 브라우저를 네트워크로 내려받지 않는다.
+# Browsers go to a shared, world-readable location instead of /root/.cache, so the
+# unprivileged agent-shell user below can launch Chromium too (ARTEX_SANDBOX=1).
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 RUN npm install -g @playwright/mcp@latest @playwright/cli@latest playwright@latest \
     && playwright-cli --help \
     && playwright install --with-deps chromium \
+    && chmod -R a+rX /ms-playwright \
     && rm -rf /var/lib/apt/lists/*
+# Unprivileged account that agent shells run as when ARTEX_SANDBOX=1 (see
+# selfprotect/sandbox.go). The server itself keeps running as root; only the
+# commands an agent executes are dropped to this user, so a command injected
+# through a target page cannot read jwt.key or the server's environment, replace
+# the binary, or plant a skill.
+RUN useradd --create-home --shell /bin/bash artex-agent
 WORKDIR /app
 # 미리 컴파일한 해당 아키텍처 바이너리(dist/amd64/artex 또는 dist/arm64/artex)
 COPY dist/${TARGETARCH}/artex /app/artex

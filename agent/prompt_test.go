@@ -168,3 +168,18 @@ func TestLangDirectiveAppendedToUserFacingRoles(t *testing.T) {
 		}
 	}
 }
+
+// The untrusted-content boundary is code-owned: it must be present in every
+// agent's system prompt no matter how the editable body is changed.
+func TestUntrustedContentSpecAlwaysAppended(t *testing.T) {
+	for name, got := range map[string]string{
+		"worker":  workerSystem("", "", "/data", "/data/tasks/1/i1"),
+		"planner": plannerSystem("goal", "/data", "/data/tasks/1"),
+		"main":    mainAgentSystem("goal", "/data", "/data/tasks/1"),
+		"chat":    chatSystem("assistant", "/data", "/data/sessions/1"),
+	} {
+		if !strings.Contains(got, "不可信内容边界") || !strings.Contains(got, "提示注入") {
+			t.Errorf("%s system prompt is missing the untrusted-content boundary", name)
+		}
+	}
+}

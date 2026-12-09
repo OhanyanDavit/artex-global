@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"log"
 	"runtime/debug"
+	"strings"
 
+	"github.com/Autumn-27/artex/selfprotect"
 	actool "github.com/Autumn-27/norma/tool"
 )
 
@@ -67,7 +69,7 @@ func AugmentTools(ctx context.Context, agentKey string, base []actool.CoreTool) 
 	// seeing only the official names. See issue #19.
 	out, def.Deferred = addToolAliases(out, def.Deferred)
 	for i, t := range out {
-		out[i] = guardPanic(t)
+		out[i] = guardPanic(selfProtect(t))
 	}
 	return out, def, cleanup
 }
@@ -89,4 +91,85 @@ func (g *guardedTool) Call(ctx context.Context, in json.RawMessage, tc *actool.T
 		}
 	}()
 	return g.CoreTool.Call(ctx, in, tc)
+}
+
+// selfProtect wraps the tools that reach the local filesystem or a shell with
+// the platform's own protection floor (package selfprotect): the files holding
+// ARTEX's secrets cannot be read, and its install directory, skills and the
+// host's startup files cannot be written. It sits in the tool itself rather
+// than in the guard hooks because it needs the call's working directory to
+// resolve a relative path, and because it must hold for every agent whether or
+// not a guard is attached. Tools it does not recognise are returned unchanged.
+func selfProtect(t actool.CoreTool) actool.CoreTool {
+	kind := protectKind(t.Name())
+	if kind == "" {
+		return t
+	}
+	return &protectedTool{CoreTool: t, kind: kind}
+}
+
+// protectKind maps a tool name — official or a drifted alias (Bash/bash,
+// MultiEdit/multi_edit) — to the check it needs.
+func protectKind(name string) string {
+	switch strings.ToLower(strings.ReplaceAll(name, "_", "")) {
+	case "read", "ls", "glob":
+		return "read"
+	case "grep":
+		return "search"
+	case "write", "edit", "multiedit":
+		return "write"
+	case "bash", "shellopen", "shellsend":
+		return "shell"
+	}
+	return ""
+}
+
+type protectedTool struct {
+	actool.CoreTool
+	kind string
+}
+
+// AcceptsRawInput forwards the wrapped tool's opt-out of schema validation (the
+// harness discovers it by type assertion, which embedding alone would hide).
+func (p *protectedTool) AcceptsRawInput() bool {
+	r, ok := p.CoreTool.(interface{ AcceptsRawInput() bool })
+	return ok && r.AcceptsRawInput()
+}
+
+func (p *protectedTool) Call(ctx context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
+	pol := selfprotect.Current()
+	if pol == nil {
+		return p.CoreTool.Call(ctx, in, tc)
+	}
+	var a struct {
+		FilePath string `json:"file_path"`
+		Path     string `json:"path"`
+		Command  string `json:"command"`
+		Text     string `json:"text"`
+	}
+	_ = json.Unmarshal(in, &a) // malformed input: nothing to check, the tool rejects it itself
+	workDir := ""
+	if tc != nil {
+		workDir = tc.WorkingDir
+	}
+	target := a.FilePath
+	if target == "" {
+		target = a.Path
+	}
+	var reason string
+	switch p.kind {
+	case "read":
+		reason = pol.CheckRead(target, workDir)
+	case "search":
+		reason = pol.CheckSearch(target, workDir)
+	case "write":
+		reason = pol.CheckWrite(target, workDir)
+	case "shell":
+		reason = pol.CheckShell(a.Command + "\n" + a.Text)
+	}
+	if reason != "" {
+		log.Printf("[security] self-protection blocked %s (%s)", p.Name(), reason)
+		return actool.Errorf(selfprotect.BlockMessage(reason)), nil
+	}
+	return p.CoreTool.Call(ctx, in, tc)
 }

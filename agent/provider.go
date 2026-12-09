@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/llmrec"
+	"github.com/Autumn-27/artex/secenv"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/compaction"
 	"github.com/Autumn-27/norma/llm"
@@ -144,8 +145,8 @@ func compactionConfig(windowTokens int) *compaction.Config {
 //	ANTHROPIC_API_KEY / OPENAI_API_KEY         = credentials
 func FromEnv() (Config, bool) {
 	prov := os.Getenv("ARTEX_LLM_PROVIDER")
-	anthKey := os.Getenv("ANTHROPIC_API_KEY")
-	oaiKey := os.Getenv("OPENAI_API_KEY")
+	anthKey := secenv.Get("ANTHROPIC_API_KEY")
+	oaiKey := secenv.Get("OPENAI_API_KEY")
 
 	if prov == "" {
 		switch {
@@ -161,7 +162,7 @@ func FromEnv() (Config, bool) {
 	c := Config{
 		BaseURL: os.Getenv("ARTEX_LLM_BASE_URL"),
 		Model:   os.Getenv("ARTEX_LLM_MODEL"),
-		Proxy:   strings.TrimSpace(os.Getenv("ARTEX_LLM_PROXY")),
+		Proxy:   strings.TrimSpace(secenv.Get("ARTEX_LLM_PROXY")),
 		// 默认流式;ARTEX_LLM_STREAM=false/0/off 显式关闭走非流式。
 		Stream: !isFalsy(os.Getenv("ARTEX_LLM_STREAM")),
 	}
@@ -264,6 +265,17 @@ func (c Config) NewProvider() (llm.Provider, error) {
 		APIKey:     c.APIKey,
 		Model:      c.Model,
 		HTTPClient: client,
+	}
+	// A profile saved without a key falls back to the provider's environment
+	// variable. The SDK does that lookup with os.Getenv, which no longer sees the
+	// key once secenv.Scrub has moved it out of the process environment, so do the
+	// same fallback here against the captured value.
+	if lc.APIKey == "" {
+		if c.Format == llm.FormatAnthropic {
+			lc.APIKey = secenv.Get("ANTHROPIC_API_KEY")
+		} else {
+			lc.APIKey = secenv.Get("OPENAI_API_KEY")
+		}
 	}
 	// 思考开关与强度两个字段各自透传(空 = 该字段不发送)。二者解耦:
 	// 可只发 thinking.type、只发 effort、都发、或都不发。
